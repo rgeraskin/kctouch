@@ -181,7 +181,7 @@ func auth(cmd *cobra.Command, reason string) error {
 		log.Printf("have to auth for account '%s'", account)
 		success, err := touchid.Auth(authMethod, reason)
 		if err != nil {
-			return fmt.Errorf("authentication error: %v", err)
+			return fmt.Errorf("authentication error: %w", err)
 		}
 
 		if !success {
@@ -197,6 +197,13 @@ func auth(cmd *cobra.Command, reason string) error {
 		}
 	}
 
+	return nil
+}
+
+func requireService(cmd *cobra.Command) error {
+	if cmd.Flag("service").Value.String() == "" {
+		return fmt.Errorf("required flag(s) \"service\" not set")
+	}
 	return nil
 }
 

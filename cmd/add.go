@@ -25,7 +25,6 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"strings"
 	"syscall"
 
 	"github.com/keybase/go-keychain"
@@ -45,6 +44,10 @@ var addCmd = &cobra.Command{
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	PreRunE: func(cmd *cobra.Command, _ []string) error {
+		// Validate flags before prompting for biometrics
+		if err := requireService(cmd); err != nil {
+			return err
+		}
 		// Authenticate before allowing access
 		return auth(cmd, "add new keychain entry")
 	},
@@ -57,10 +60,6 @@ func add(cmd *cobra.Command, args []string) error {
 	label := cmd.Flag("label").Value.String()
 	passwordFlag := cmd.Flag("password").Value.String()
 	updateFlag, _ := cmd.Flags().GetBool("update")
-
-	if service == "" {
-		return fmt.Errorf("required flag(s) \"service\" not set")
-	}
 
 	password, err := getPassword(passwordFlag)
 	if err != nil {
@@ -85,10 +84,11 @@ func getPassword(passwordFlag string) (string, error) {
 		fmt.Println() // Add newline after password input
 		password = string(passwordBytes)
 	case "-":
-		// Read password from stdin
+		// Read password from stdin; Scanner strips the trailing newline,
+		// other whitespace is kept as part of the password
 		scanner := bufio.NewScanner(os.Stdin)
 		if scanner.Scan() {
-			password = strings.TrimSpace(scanner.Text())
+			password = scanner.Text()
 		}
 		if err := scanner.Err(); err != nil {
 			return "", fmt.Errorf("failed to read password from stdin: %w", err)
@@ -114,7 +114,8 @@ func createKeychainItem(service, account, label, password string) keychain.Item 
 		accessGroup,
 	)
 
-	// don't know what this is for, it's from the example in the repo :)
+	// keep items local (no iCloud Keychain sync) and readable only while
+	// the device is unlocked
 	item.SetSynchronizable(keychain.SynchronizableNo)
 	item.SetAccessible(keychain.AccessibleWhenUnlocked)
 

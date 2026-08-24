@@ -1,4 +1,4 @@
-module kctouch
+module github.com/rgeraskin/kctouch
 
 go 1.24.4
 

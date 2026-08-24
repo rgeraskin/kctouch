@@ -12,7 +12,7 @@ Kctouch works with generic-password keychain items only.
 
 ## Features
 
-- 🔐 **TouchID Authentication** - All operations require biometric authentication
+- 🔐 **TouchID Authentication** - All operations require Touch ID (with the standard macOS password fallback)
 - 🔑 **Keychain Integration** - Seamlessly works with macOS Keychain
 - 📝 **Multiple Input Methods** - Support for interactive input, stdin, and command-line arguments
 - 🛡️ **Secure by Default** - No plaintext password storage in command history
@@ -178,6 +178,12 @@ kctouch add -s "service" -v
 kctouch get -s "service" --verbose
 kctouch noop --cache-for 5m -v
 ```
+
+## Security Considerations
+
+- Touch ID is enforced by kctouch itself, not by the Keychain. Items are stored as regular generic-password entries protected by the standard Keychain access control: other applications that try to read them trigger the system keychain prompt. The biometric gate applies to operations performed through kctouch.
+- Authentication uses the system `LAPolicyDeviceOwnerAuthentication` policy, so the standard macOS fallbacks (device password, Apple Watch) are available in the Touch ID dialog. This keeps kctouch usable on Macs where Touch ID is temporarily unavailable (e.g. clamshell mode).
+- The authentication cache (`--cache-for`, `--cache-n`) is stored as a plain keychain item without integrity protection. It is a convenience that weakens the Touch ID guarantee: a local process that can write keychain items could plant or extend a cache entry and skip the biometric prompt. If that is part of your threat model, don't use the cache flags.
 
 ## Dependencies
 

@@ -39,6 +39,10 @@ var rmCmd = &cobra.Command{
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	PreRunE: func(cmd *cobra.Command, _ []string) error {
+		// Validate flags before prompting for biometrics
+		if err := requireService(cmd); err != nil {
+			return err
+		}
 		// Authenticate before allowing access
 		return auth(cmd, "remove keychain entry")
 	},
@@ -48,10 +52,6 @@ var rmCmd = &cobra.Command{
 func rm(cmd *cobra.Command, args []string) error {
 	service := cmd.Flag("service").Value.String()
 	account := cmd.Flag("account").Value.String()
-
-	if service == "" {
-		return fmt.Errorf("required flag(s) \"service\" not set")
-	}
 
 	err := keychain.DeleteGenericPasswordItem(service, account)
 	if err == keychain.ErrorItemNotFound {

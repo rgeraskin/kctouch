@@ -21,7 +21,7 @@ THE SOFTWARE.
 */
 package main
 
-import "kctouch/cmd"
+import "github.com/rgeraskin/kctouch/cmd"
 
 func main() {
 	cmd.Execute()

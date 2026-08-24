@@ -40,6 +40,13 @@ var getCmd = &cobra.Command{
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	PreRunE: func(cmd *cobra.Command, _ []string) error {
+		// Empty attributes act as wildcards in keychain queries, so an
+		// unconstrained query would return an arbitrary item
+		if cmd.Flag("service").Value.String() == "" &&
+			cmd.Flag("account").Value.String() == "" &&
+			cmd.Flag("label").Value.String() == "" {
+			return fmt.Errorf("at least one of \"service\", \"account\" or \"label\" must be set")
+		}
 		// Authenticate before allowing access
 		return auth(cmd, "get keychain entry")
 	},
