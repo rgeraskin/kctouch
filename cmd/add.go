@@ -45,7 +45,7 @@ var addCmd = &cobra.Command{
 	SilenceUsage: true,
 	PreRunE: func(cmd *cobra.Command, _ []string) error {
 		// Validate flags before prompting for biometrics
-		if err := requireService(cmd); err != nil {
+		if err := requireWritableService(cmd); err != nil {
 			return err
 		}
 		// Authenticate before allowing access

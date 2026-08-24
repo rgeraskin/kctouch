@@ -38,12 +38,25 @@ import (
 const (
 	authMethod  = touchid.DeviceTypeAny
 	accessGroup = ""
-	cacheKey    = "/kctouch/cache"
+	// cacheKey is the service and label of the internal auth cache item. It is
+	// reserved: `add` refuses it so a user secret cannot shadow the cache.
+	cacheKey = "/kctouch/cache"
 )
 
 type cacheEntry struct {
 	ForAttempts int       `json:"forAttempts"`
 	ForTime     time.Time `json:"forTime"`
+}
+
+func (c cacheEntry) sameAs(other cacheEntry) bool {
+	return c.ForAttempts == other.ForAttempts && c.ForTime.Equal(other.ForTime)
+}
+
+// cacheRequest holds the cache settings asked for on the command line.
+// A nil field means the corresponding flag was not set.
+type cacheRequest struct {
+	forTime     *time.Time
+	forAttempts *int
 }
 
 // rootCmd represents the base command when called without any subcommands
@@ -55,7 +68,8 @@ var rootCmd = &cobra.Command{
 
 // Execute adds all child commands to the root command and sets flags appropriately.
 // This is called by main.main(). It only needs to happen once to the rootCmd.
-func Execute() {
+func Execute(version string) {
+	rootCmd.Version = version
 	err := rootCmd.Execute()
 	if err != nil {
 		os.Exit(1)
@@ -85,29 +99,90 @@ func init() {
 	}
 }
 
-func updateCache(
-	cache *cacheEntry,
-	account string,
-	cacheForStr string,
-	cacheAttemptsStr string,
-) error {
-	var err error
-	log.Printf("updating cache for account '%s': %+v", account, cache)
+// parseCacheRequest turns the raw --cache-for and --cache-n values into a
+// cacheRequest. Parsing happens before authentication so that a malformed flag
+// fails immediately instead of after a pointless TouchID prompt.
+func parseCacheRequest(cacheForStr, cacheAttemptsStr string, now time.Time) (cacheRequest, error) {
+	var req cacheRequest
 
 	if cacheAttemptsStr != "" {
-		cache.ForAttempts, err = strconv.Atoi(cacheAttemptsStr)
+		attempts, err := strconv.Atoi(cacheAttemptsStr)
 		if err != nil {
-			return fmt.Errorf("failed to convert --cache-n to int: %w", err)
+			return req, fmt.Errorf("failed to convert --cache-n to int: %w", err)
 		}
+		if attempts < 0 {
+			return req, fmt.Errorf("--cache-n cannot be negative, got %d", attempts)
+		}
+		req.forAttempts = &attempts
 	}
 
 	if cacheForStr != "" {
 		cacheFor, err := time.ParseDuration(cacheForStr)
 		if err != nil {
-			return fmt.Errorf("failed to convert --cache-for to duration: %w", err)
+			return req, fmt.Errorf("failed to convert --cache-for to duration: %w", err)
 		}
-		cache.ForTime = time.Now().Add(cacheFor)
+		if cacheFor < 0 {
+			return req, fmt.Errorf("--cache-for cannot be negative, got %s", cacheFor)
+		}
+		forTime := now.Add(cacheFor)
+		req.forTime = &forTime
 	}
+
+	return req, nil
+}
+
+// resolveCache reports whether a fresh TouchID prompt is required and what the
+// cache should hold afterwards.
+//
+// A requested cache window may only be opened or extended right after a
+// successful biometric prompt. While an existing cache is being consumed a
+// request is honored only if it shrinks the window, so repeatedly passing
+// --cache-for (e.g. from a shell alias or a loop) cannot keep a single
+// authentication alive indefinitely. Shrinking never needs authentication:
+// giving up access is always safe, and it keeps `--cache-for 0` working as the
+// documented way to invalidate the cache.
+func resolveCache(
+	cache cacheEntry,
+	req cacheRequest,
+	now time.Time,
+	account string,
+) (needAuth bool, next cacheEntry) {
+	next = cache
+
+	switch {
+	case cache.ForTime.After(now):
+		log.Printf("cached auth time is not expired for account '%s'", account)
+
+	case cache.ForAttempts > 0:
+		log.Printf("cached auth attempts are not expired for account '%s'", account)
+		next.ForAttempts = cache.ForAttempts - 1
+
+	default:
+		log.Printf("have to auth for account '%s'", account)
+		needAuth = true
+	}
+
+	if req.forTime != nil {
+		if needAuth || req.forTime.Before(next.ForTime) {
+			next.ForTime = *req.forTime
+		} else {
+			log.Printf("ignoring --cache-for: extending a live cache requires auth")
+		}
+	}
+
+	if req.forAttempts != nil {
+		if needAuth || *req.forAttempts < next.ForAttempts {
+			next.ForAttempts = *req.forAttempts
+		} else {
+			log.Printf("ignoring --cache-n: extending a live cache requires auth")
+		}
+	}
+
+	return needAuth, next
+}
+
+func storeCache(cache cacheEntry, account string) error {
+	log.Printf("updating cache for account '%s': %+v", account, cache)
 
 	cacheBytes, err := json.Marshal(cache)
 	if err != nil {
@@ -128,57 +203,54 @@ func updateCache(
 	return nil
 }
 
-func getCache(account string) (*cacheEntry, error) {
+func getCache(account string) (cacheEntry, error) {
 	var cache cacheEntry
 	cacheBytes, err := keychain.GetGenericPassword(cacheKey, account, cacheKey, accessGroup)
 
 	// something went wrong
 	if err != nil {
-		return nil, fmt.Errorf("failed to get cached auth: %w", err)
+		return cache, fmt.Errorf("failed to read the auth cache keychain item: %w", err)
 	}
 
 	// if cache bytes are nil, it's ok
 	if cacheBytes == nil {
 		log.Printf("cached auth is empty for account '%s'", account)
-		return &cache, nil
+		return cache, nil
 	}
 
-	// decode cache json
-	err = json.Unmarshal(cacheBytes, &cache)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal kctouch json: %w", err)
+	// A corrupt cache must not be able to lock the tool out: treat it as no
+	// cache at all, which forces a TouchID prompt and overwrites it on write.
+	if err := json.Unmarshal(cacheBytes, &cache); err != nil {
+		log.Printf("ignoring unreadable cached auth for account '%s': %v", account, err)
+		return cacheEntry{}, nil
 	}
 
 	log.Printf("found cached auth for account '%s': %+v", account, cache)
-	return &cache, nil
+	return cache, nil
 }
 
 func auth(cmd *cobra.Command, reason string) error {
-	cacheForStr := cmd.Flag("cache-for").Value.String()
-	cacheAttemptsStr := cmd.Flag("cache-n").Value.String()
 	account := cmd.Flag("account").Value.String()
+	now := time.Now()
+
+	req, err := parseCacheRequest(
+		cmd.Flag("cache-for").Value.String(),
+		cmd.Flag("cache-n").Value.String(),
+		now,
+	)
+	if err != nil {
+		return err
+	}
 
 	// try to retrieve cached auth
 	cache, err := getCache(account)
 	if err != nil {
-		return fmt.Errorf("failed to get cached auth: %w", err)
+		return err
 	}
 
-	switch {
-	// auth time is not expired
-	case cache.ForTime.After(time.Now()):
-		log.Printf("cached auth time is not expired for account '%s'", account)
+	needAuth, next := resolveCache(cache, req, now, account)
 
-	// auth attempts are not expired
-	case cache.ForAttempts > 0:
-		log.Printf("cached auth attempts are not expired for account '%s'", account)
-		// decrement auth attempts if cacheN is not set
-		if cacheAttemptsStr == "" {
-			cacheAttemptsStr = fmt.Sprintf("%d", cache.ForAttempts-1)
-		}
-	// have to auth
-	default:
-		log.Printf("have to auth for account '%s'", account)
+	if needAuth {
 		success, err := touchid.Auth(authMethod, reason)
 		if err != nil {
 			return fmt.Errorf("authentication error: %w", err)
@@ -189,12 +261,13 @@ func auth(cmd *cobra.Command, reason string) error {
 		}
 	}
 
-	// update cache if required
-	if cacheForStr != "" || cacheAttemptsStr != "" {
-		err = updateCache(cache, account, cacheForStr, cacheAttemptsStr)
-		if err != nil {
-			return fmt.Errorf("failed to update cache: %w", err)
-		}
+	// only write when something actually changed
+	if next.sameAs(cache) {
+		return nil
+	}
+
+	if err := storeCache(next, account); err != nil {
+		return fmt.Errorf("failed to update cache: %w", err)
 	}
 
 	return nil
@@ -203,6 +276,18 @@ func auth(cmd *cobra.Command, reason string) error {
 func requireService(cmd *cobra.Command) error {
 	if cmd.Flag("service").Value.String() == "" {
 		return fmt.Errorf("required flag(s) \"service\" not set")
+	}
+	return nil
+}
+
+// requireWritableService rejects the service name kctouch keeps for its own auth
+// cache: a user item stored there would collide with the cache entry.
+func requireWritableService(cmd *cobra.Command) error {
+	if err := requireService(cmd); err != nil {
+		return err
+	}
+	if cmd.Flag("service").Value.String() == cacheKey {
+		return fmt.Errorf("service name %q is reserved for the kctouch auth cache", cacheKey)
 	}
 	return nil
 }

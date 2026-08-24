@@ -1,5 +1,7 @@
 # kctouch
 
+[![ci](https://github.com/rgeraskin/kctouch/actions/workflows/ci.yml/badge.svg)](https://github.com/rgeraskin/kctouch/actions/workflows/ci.yml)
+
 A command-line tool for managing macOS Keychain items with TouchID authentication.
 
 ## Overview
@@ -139,7 +141,9 @@ kctouch rm -s /my/secret --cache-for 0
 kctouch noop --cache-n 0
 ```
 
-If you set both `--cache-for` and `--cache-n`, the attempts will begin to decrease from `--cache-n` after `--cache-for` expires.
+If you set both `--cache-for` and `--cache-n` in the same command, the attempts will begin to decrease from `--cache-n` after `--cache-for` expires.
+
+Caches are only opened or extended right after a successful Touch ID prompt — see [Security Considerations](#security-considerations).
 
 ### No-Op Command
 
@@ -168,6 +172,12 @@ kctouch g -s "service"
 kctouch d -s "service"
 ```
 
+### Version Information
+
+```bash
+kctouch --version
+```
+
 ### Debugging and Verbose Output
 
 Use the verbose flag to see detailed logging information:
@@ -183,7 +193,23 @@ kctouch noop --cache-for 5m -v
 
 - Touch ID is enforced by kctouch itself, not by the Keychain. Items are stored as regular generic-password entries protected by the standard Keychain access control: other applications that try to read them trigger the system keychain prompt. The biometric gate applies to operations performed through kctouch.
 - Authentication uses the system `LAPolicyDeviceOwnerAuthentication` policy, so the standard macOS fallbacks (device password, Apple Watch) are available in the Touch ID dialog. This keeps kctouch usable on Macs where Touch ID is temporarily unavailable (e.g. clamshell mode).
-- The authentication cache (`--cache-for`, `--cache-n`) is stored as a plain keychain item without integrity protection. It is a convenience that weakens the Touch ID guarantee: a local process that can write keychain items could plant or extend a cache entry and skip the biometric prompt. If that is part of your threat model, don't use the cache flags.
+- The authentication cache (`--cache-for`, `--cache-n`) is stored as a plain keychain item without integrity protection. It is a convenience that weakens the Touch ID guarantee: a local process that can write keychain items could plant a cache entry and skip the biometric prompt. If that is part of your threat model, don't use the cache flags.
+- A cache window can only be opened or extended by a fresh Touch ID authentication. While a cache is live, passing `--cache-for`/`--cache-n` again is honored only if it *shrinks* the window, so a repeated command (a shell alias, a loop) cannot keep one authentication alive forever. Giving up access never requires authentication, which is what makes `--cache-for 0` work as an invalidation.
+- The service name `/kctouch/cache` is reserved for the cache item and rejected by `add`. If the cache item ever becomes unreadable, kctouch ignores it and asks for Touch ID instead of failing; `kctouch rm -s /kctouch/cache` clears it outright.
+
+## Development
+
+The toolchain is pinned with [mise](https://mise.jdx.dev):
+
+```bash
+mise install          # go, golangci-lint, goreleaser
+mise run build        # build ./kctouch with version info
+mise run check        # vet + lint + test + test-race (what CI runs)
+mise run release-check # local goreleaser snapshot, nothing published
+mise tasks            # list everything else
+```
+
+CI runs on macOS runners because the Keychain and LocalAuthentication bindings are cgo and don't build elsewhere. Tests cover pure logic only (cache decisions, flag parsing, stdin handling), so they need neither Keychain access nor Touch ID hardware. Pushing a `v*` tag runs GoReleaser, which publishes the archives and updates the Homebrew formula.
 
 ## Dependencies
 
