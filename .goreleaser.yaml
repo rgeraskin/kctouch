@@ -2,17 +2,30 @@
 # vim: set ts=2 sw=2 tw=0 fo=cnqoj
 
 version: 2
+
 before:
   hooks:
     - go mod tidy
+
 builds:
-  - goos:
+  - main: .
+    binary: kctouch
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .Commit }}
+      - -X main.date={{ .Date }}
+    # darwin only, with cgo: kctouch links against the macOS Keychain and
+    # LocalAuthentication frameworks.
+    env:
+      - CGO_ENABLED=1
+    goos:
       - darwin
     goarch:
       - arm64
       - amd64
-    env:
-      - CGO_ENABLED=1
     overrides:
       - goos: darwin
         goarch: amd64
@@ -20,11 +33,22 @@ builds:
           - CGO_ENABLED=1
           - CGO_CFLAGS=-target x86_64-apple-macos10.12
           - CGO_LDFLAGS=-target x86_64-apple-macos10.12
+
 archives:
-  - format: tar.gz
+  - formats:
+      - tar.gz
     # this name template makes the OS and Arch compatible with the results of `uname`.
     name_template: >-
-      {{ .ProjectName }}_ {{- title .Os }}_ {{- if eq .Arch "amd64" }}x86_64 {{- else if eq .Arch "386" }}i386 {{- else }}{{ .Arch }}{{ end }} {{- if .Arm }}v{{ .Arm }}{{ end }}
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+      {{- if .Arm }}v{{ .Arm }}{{ end }}
+
+checksum:
+  name_template: "checksums.txt"
+
 changelog:
   sort: asc
   filters:
@@ -33,6 +57,14 @@ changelog:
       - "^test:"
       - "^chore:"
       - "^ci:"
+
+# NOTE: `brews` is deprecated in favor of `homebrew_casks` but still fully
+# functional in the pinned GoReleaser version (it emits a warning, then writes a
+# real Formula). A Formula is the right abstraction for a CLI and, unlike a Cask,
+# its binary is not Gatekeeper-quarantined, so no xattr dequarantine hack is
+# needed. The GoReleaser version is pinned in .mise.toml (used by both the
+# release workflow and local snapshots) so a future release that actually
+# removes `brews` cannot break us unexpectedly.
 brews:
   - name: kctouch
     homepage: https://github.com/rgeraskin/kctouch

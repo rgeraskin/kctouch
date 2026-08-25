@@ -21,8 +21,19 @@ THE SOFTWARE.
 */
 package main
 
-import "github.com/rgeraskin/kctouch/cmd"
+import (
+	"fmt"
+
+	"github.com/rgeraskin/kctouch/cmd"
+)
+
+// Build information, injected by GoReleaser via -ldflags -X.
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
 
 func main() {
-	cmd.Execute()
+	cmd.Execute(fmt.Sprintf("%s (commit %s, built %s)", version, commit, date))
 }
