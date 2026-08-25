@@ -1,0 +1,63 @@
+name: ci
+
+"on":
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # macOS only: the Keychain and LocalAuthentication bindings are cgo, so the
+    # package does not build anywhere else.
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up mise
+        uses: jdx/mise-action@v2
+        with:
+          # go + golangci-lint is the whole toolchain: the tests cover pure
+          # logic (cache decisions, flag parsing, stdin handling), so they need
+          # neither Keychain access nor TouchID hardware. goreleaser stays out —
+          # nothing here releases.
+          install_args: go golangci-lint
+      - name: Resolve Go cache paths
+        # Computed rather than hardcoded to ~/go/pkg/mod: mise controls the Go
+        # install, and a path that does not exist caches NOTHING while still
+        # reporting success — a silent no-op is the failure mode to avoid here.
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          # .mise.toml is in the key because the build cache is TOOLCHAIN-specific:
+          # a Go bump must start a fresh lineage rather than restore entries the
+          # new compiler cannot reuse. go.sum keys the module half; restore-keys
+          # lets a dependency change still reuse the previous run's downloads.
+          key: ${{ runner.os }}-go-${{ hashFiles('.mise.toml') }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-${{ hashFiles('.mise.toml') }}-
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build ./...
+      - name: Test
+        # -race stays in the single test run: this suite is small enough that the
+        # detector costs seconds, so there is nothing to gain from splitting it
+        # out the way a slow suite would.
+        run: go test -race -v ./...
+      - name: Lint
+        # Runs even when the steps above failed: a red test must not hide lint
+        # findings. `!cancelled()` rather than `always()`, so cancelling a run
+        # actually stops it. The steps above stay fail-fast on purpose — they
+        # share one compile, so a broken build reddening every step is noise.
+        if: ${{ !cancelled() }}
+        run: golangci-lint run ./...
