@@ -68,8 +68,10 @@ changelog:
 brews:
   - name: kctouch
     homepage: https://github.com/rgeraskin/kctouch
-    description: A cli tool for managing macOS Keychain items with TouchID authentication
+    description: CLI tool for managing macOS Keychain items with TouchID authentication
     license: MIT
+    test: |
+      system "#{bin}/kctouch", "--version"
 
     directory: Formula
     repository:
